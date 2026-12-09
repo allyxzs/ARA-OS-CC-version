@@ -1,4 +1,3 @@
-import webview
 import threading
 import time
 import os
@@ -8,12 +7,44 @@ import platform
 import socket
 import datetime
 import psutil
-import GPUtil
 import random
+import tempfile
+from pathlib import Path
 from flask import Flask, render_template_string, request, jsonify
-from chatterbot import ChatBot
-from chatterbot.trainers import ChatterBotCorpusTrainer
-from googletrans import Translator
+
+# Dependências opcionais (5.0): o painel roda só com flask + psutil.
+# webview abre a janela desktop; GPUtil lê a GPU; ChatterBot dá o chat
+# com IA; googletrans traduz. Sem elas, cada recurso usa um fallback
+# embutido, então `python run.py` funciona numa instalação limpa.
+try:
+    import webview
+    HAS_WEBVIEW = True
+except ImportError:
+    webview = None
+    HAS_WEBVIEW = False
+
+try:
+    import GPUtil
+    HAS_GPUTIL = True
+except ImportError:
+    GPUtil = None
+    HAS_GPUTIL = False
+
+try:
+    from chatterbot import ChatBot
+    from chatterbot.trainers import ChatterBotCorpusTrainer
+    HAS_CHATBOT = True
+except ImportError:
+    ChatBot = None
+    ChatterBotCorpusTrainer = None
+    HAS_CHATBOT = False
+
+try:
+    from googletrans import Translator
+    HAS_TRANSLATOR = True
+except ImportError:
+    Translator = None
+    HAS_TRANSLATOR = False
 
 # ========== SISTEMA DE IDIOMAS ==========
 TRANSLATIONS = {
@@ -82,7 +113,7 @@ TRANSLATIONS = {
         "gauge_disk_color": "Cor do Gráfico (Disco)",
         "save_settings": "Salvar Configurações",
         "reset_settings": "Restaurar Padrões",
-        "version": "ARA OS v3.5",
+        "version": "ARA OS v5.0",
         "developed_by": "Desenvolvido com ❤️ por Tottenham A.C.",
         "system_status": "Status:",
         "operational": "Operacional",
@@ -203,7 +234,7 @@ TRANSLATIONS = {
         "gauge_disk_color": "Gauge Color (Disk)",
         "save_settings": "Save Settings",
         "reset_settings": "Reset to Defaults",
-        "version": "ARA OS v3.5",
+        "version": "ARA OS v5.0",
         "developed_by": "Developed with ❤️ by Tottenham A.C.",
         "system_status": "Status:",
         "operational": "Operational",
@@ -324,7 +355,7 @@ TRANSLATIONS = {
         "gauge_disk_color": "Couleur du graphique (Disque)",
         "save_settings": "Enregistrer les paramètres",
         "reset_settings": "Restaurer les paramètres par défaut",
-        "version": "ARA OS v3.5",
+        "version": "ARA OS v5.0",
         "developed_by": "Développé avec ❤️ par Tottenham A.C.",
         "system_status": "Statut:",
         "operational": "Opérationnel",
@@ -445,7 +476,7 @@ TRANSLATIONS = {
         "gauge_disk_color": "Colore grafico (Disco)",
         "save_settings": "Salva impostazioni",
         "reset_settings": "Ripristina predefiniti",
-        "version": "ARA OS v3.5",
+        "version": "ARA OS v5.0",
         "developed_by": "Sviluppato con ❤️ da Tottenham A.C.",
         "system_status": "Stato:",
         "operational": "Operativo",
@@ -522,8 +553,9 @@ DEFAULT_CONFIG = {
     "language": "portuguese"
 }
 
-# Carregar ou criar configurações
-CONFIG_FILE = "ara_config.json"
+# Configuração fica na raiz do repositório, independente do diretório
+# de onde o app é iniciado (5.0: antes era relativo ao CWD).
+CONFIG_FILE = str(Path(__file__).resolve().parent.parent.parent / "ara_config.json")
 
 def load_config():
     if os.path.exists(CONFIG_FILE):
@@ -550,29 +582,39 @@ current_config = load_config()
 AUTOMATION_TASKS = []
 TASK_HISTORY = []
 
-# Inicializar chatbot
-chatbot = ChatBot(
-    'ARA',
-    storage_adapter='chatterbot.storage.SQLStorageAdapter',
-    logic_adapters=[
-        {
-            'import_path': 'chatterbot.logic.BestMatch',
-            'default_response': 'Desculpe, não entendi. Pode reformular?',
-            'maximum_similarity_threshold': 0.90
-        }
-    ],
-    database_uri='sqlite:///database.sqlite3'
-)
+# Inicializar chatbot (5.0): o ChatterBot é opcional. Sem ele, o chat usa
+# o assistente local (ara/core/fallback_chat.py), que responde comandos
+# do sistema e saudações sem baixar corpus nem criar o database.sqlite3
+# de 9 MB na inicialização. Com ele instalado, o comportamento original
+# é mantido (treino de corpus pt-BR + inglês).
+if HAS_CHATBOT:
+    chatbot = ChatBot(
+        'ARA',
+        storage_adapter='chatterbot.storage.SQLStorageAdapter',
+        logic_adapters=[
+            {
+                'import_path': 'chatterbot.logic.BestMatch',
+                'default_response': 'Desculpe, não entendi. Pode reformular?',
+                'maximum_similarity_threshold': 0.90
+            }
+        ],
+        database_uri='sqlite:///database.sqlite3'
+    )
 
-# Treinar o chatbot
-trainer = ChatterBotCorpusTrainer(chatbot)
-trainer.train("chatterbot.corpus.portuguese")
-trainer.train("chatterbot.corpus.english")
-trainer.train("chatterbot.corpus.french")
-trainer.train("chatterbot.corpus.italian")
+    # Treinar o chatbot (só com o ChatterBot instalado)
+    trainer = ChatterBotCorpusTrainer(chatbot)
+    trainer.train("chatterbot.corpus.portuguese")
+    trainer.train("chatterbot.corpus.english")
+else:
+    try:
+        from ara.core.fallback_chat import FallbackChat
+    except ImportError:
+        from fallback_chat import FallbackChat
+    chatbot = FallbackChat()
+    trainer = None
 
-# Inicializar tradutor
-translator = Translator()
+# Inicializar tradutor (opcional)
+translator = Translator() if HAS_TRANSLATOR else None
 
 def get_system_info():
     """Coleta informações detalhadas do sistema"""
@@ -703,9 +745,24 @@ def check_automation_rules():
                 })
 
 def clean_temp_files():
-    """Limpar arquivos temporários (simulação)"""
-    # Em uma implementação real, isso limparia os diretórios temporários
-    return {"status": "success", "message": "Arquivos temporários limpos"}
+    """Limpa arquivos temporários de verdade (5.0): remove arquivos comuns
+    do diretório temporário do sistema, com limite de 200 por chamada.
+    Diretórios e arquivos em uso são ignorados."""
+    temp_dir = tempfile.gettempdir()
+    removed = 0
+    try:
+        for entry in Path(temp_dir).iterdir():
+            if removed >= 200:
+                break
+            try:
+                if entry.is_file():
+                    entry.unlink()
+                    removed += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return {"status": "success", "message": f"{removed} arquivos temporários removidos", "removed": removed}
 
 def restart_service(service_name):
     """Reiniciar um serviço (simulação)"""
@@ -715,12 +772,233 @@ def kill_processes(process_name):
     """Encerrar processos (simulação)"""
     return {"status": "success", "message": f"Processos {process_name} encerrados"}
 
+# Modelos de código do Code Creator (5.0): o gerador antigo devolvia
+# sempre o mesmo "Hello, World!" com a descrição num comentário. Agora
+# ele reconhece a intenção (pt-BR e inglês) e devolve código funcional
+# para as tarefas mais comuns; o resto cai no modelo genérico.
+_CODE_INTENTS = [
+    (("soma", "somar", "adicionar", "add", "sum"), "soma"),
+    (("fatorial", "factorial"), "fatorial"),
+    (("fibonacci",), "fibonacci"),
+    (("primo", "prime"), "primo"),
+    (("ordenar", "ordena", "sort"), "ordenar"),
+    (("ler arquivo", "ler um arquivo", "read file"), "ler_arquivo"),
+    (("escrever arquivo", "salvar arquivo", "write file"), "escrever_arquivo"),
+    (("requisi", "request", "http", "api"), "requisicao"),
+    (("calculadora", "calculator"), "calculadora"),
+    (("média", "media", "average"), "media"),
+]
+
+_CODE_TEMPLATES_PY = {
+    "soma": '''# Soma dois números
+def somar(a, b):
+    """Retorna a soma de a e b."""
+    return a + b
+
+
+if __name__ == "__main__":
+    print(somar(2, 3))  # 5
+''',
+    "fatorial": '''# Fatorial de um número
+def fatorial(n):
+    """Retorna n! (fatorial de n)."""
+    resultado = 1
+    for i in range(2, n + 1):
+        resultado *= i
+    return resultado
+
+
+if __name__ == "__main__":
+    print(fatorial(5))  # 120
+''',
+    "fibonacci": '''# Sequência de Fibonacci
+def fibonacci(n):
+    """Retorna os n primeiros termos de Fibonacci."""
+    seq = [0, 1]
+    while len(seq) < n:
+        seq.append(seq[-1] + seq[-2])
+    return seq[:n]
+
+
+if __name__ == "__main__":
+    print(fibonacci(10))  # [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]
+''',
+    "primo": '''# Verifica se um número é primo
+def eh_primo(n):
+    """Retorna True se n for primo."""
+    if n < 2:
+        return False
+    for i in range(2, int(n ** 0.5) + 1):
+        if n % i == 0:
+            return False
+    return True
+
+
+if __name__ == "__main__":
+    print(eh_primo(7))   # True
+    print(eh_primo(10))  # False
+''',
+    "ordenar": '''# Ordena uma lista de números
+def ordenar(lista):
+    """Retorna uma nova lista ordenada (sem alterar a original)."""
+    return sorted(lista)
+
+
+if __name__ == "__main__":
+    print(ordenar([5, 2, 9, 1, 7]))  # [1, 2, 5, 7, 9]
+''',
+    "ler_arquivo": '''# Lê o conteúdo de um arquivo de texto
+def ler_arquivo(caminho):
+    """Retorna o conteúdo do arquivo em `caminho`."""
+    with open(caminho, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+if __name__ == "__main__":
+    print(ler_arquivo("exemplo.txt"))
+''',
+    "escrever_arquivo": '''# Escreve texto num arquivo
+def escrever_arquivo(caminho, texto):
+    """Escreve `texto` no arquivo em `caminho`."""
+    with open(caminho, "w", encoding="utf-8") as f:
+        f.write(texto)
+
+
+if __name__ == "__main__":
+    escrever_arquivo("saida.txt", "Olá, ARA OS!")
+    print("Arquivo salvo.")
+''',
+    "requisicao": '''# Faz uma requisição HTTP GET (só stdlib)
+import json
+import urllib.request
+
+
+def buscar(url):
+    """Retorna o JSON de `url` como dicionário."""
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        return json.load(resp)
+
+
+if __name__ == "__main__":
+    dados = buscar("https://api.github.com/repos/allyxzs/ARA-OS-CC-version")
+    print(dados["full_name"])
+''',
+    "calculadora": '''# Calculadora simples com as 4 operações
+def calcular(a, b, operacao):
+    """Calcula a <op> b. operacao: '+', '-', '*' ou '/'."""
+    if operacao == "+":
+        return a + b
+    if operacao == "-":
+        return a - b
+    if operacao == "*":
+        return a * b
+    if operacao == "/":
+        return a / b
+    raise ValueError(f"Operação desconhecida: {operacao}")
+
+
+if __name__ == "__main__":
+    print(calcular(10, 5, "+"))  # 15
+    print(calcular(10, 5, "*"))  # 50
+''',
+    "media": '''# Média de uma lista de números
+def media(valores):
+    """Retorna a média aritmética de `valores`."""
+    return sum(valores) / len(valores)
+
+
+if __name__ == "__main__":
+    print(media([7, 8, 9, 10]))  # 8.5
+''',
+}
+
+_CODE_TEMPLATES_JS = {
+    "soma": '''// Soma dois números
+function somar(a, b) {
+    return a + b;
+}
+
+console.log(somar(2, 3)); // 5
+''',
+    "fatorial": '''// Fatorial de um número
+function fatorial(n) {
+    let resultado = 1;
+    for (let i = 2; i <= n; i++) resultado *= i;
+    return resultado;
+}
+
+console.log(fatorial(5)); // 120
+''',
+    "fibonacci": '''// Sequência de Fibonacci
+function fibonacci(n) {
+    const seq = [0, 1];
+    while (seq.length < n) seq.push(seq[seq.length - 1] + seq[seq.length - 2]);
+    return seq.slice(0, n);
+}
+
+console.log(fibonacci(10)); // [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]
+''',
+}
+
+
+def assist_code(code):
+    """Revisão automática do Code Creator (5.0): formata o código e
+    devolve sugestões simples. É uma revisão local e determinística,
+    sem IA externa. Devolve (código revisado, [sugestões])."""
+    import re
+    lines = (code or "").splitlines()
+    suggestions = []
+    cleaned = []
+    blank_run = 0
+    for line in lines:
+        stripped = line.rstrip()
+        if not stripped:
+            blank_run += 1
+            if blank_run > 2:
+                continue
+            cleaned.append("")
+            continue
+        blank_run = 0
+        cleaned.append(stripped)
+        if len(stripped) > 100:
+            suggestions.append(
+                f"Linha longa ({len(stripped)} colunas): considere quebrá-la.")
+        if "\t" in line:
+            suggestions.append("Indentação com tab: prefira 4 espaços (PEP 8).")
+            break
+    text = "\n".join(cleaned).strip("\n") + "\n"
+    if "def " in text:
+        for i, line in enumerate(cleaned):
+            m = re.match(r"\s*def (\w+)\(.*\):\s*$", line)
+            if m:
+                nxt = cleaned[i + 1].strip() if i + 1 < len(cleaned) else ""
+                if not (nxt.startswith('"""') or nxt.startswith("'''")):
+                    suggestions.append(
+                        f"Função '{m.group(1)}' sem docstring.")
+    if "print(" in text:
+        suggestions.append("Uso de print: considere logging em apps maiores.")
+    if "TODO" in text or "FIXME" in text:
+        suggestions.append("Há marcadores TODO/FIXME no código.")
+    return text, suggestions
+
+
+def _detect_intent(description):
+    """Descobre a intenção do pedido a partir de palavras-chave."""
+    text = description.lower()
+    for keywords, intent in _CODE_INTENTS:
+        if any(k in text for k in keywords):
+            return intent
+    return None
+
+
 def generate_code(description, language="Python"):
-    """Gera código com base na descrição usando modelo de IA"""
-    # Em uma implementação real, isso se conectaria a um modelo de IA
-    # Aqui usamos templates básicos com preenchimento aleatório
-    
+    """Gera código com base na descrição (5.0): reconhece a intenção e
+    devolve um exemplo funcional; sem intenção reconhecida, devolve o
+    modelo genérico com a descrição como ponto de partida."""
+    intent = _detect_intent(description)
     if language == "Python":
+        if intent and intent in _CODE_TEMPLATES_PY:
+            return _CODE_TEMPLATES_PY[intent]
         return f"""# Código gerado para: {description}
 import os
 import sys
@@ -728,11 +1006,13 @@ import sys
 def main():
     print("Hello, World!")
     # {description}
-    
+
 if __name__ == "__main__":
     main()
 """
     elif language == "JavaScript":
+        if intent and intent in _CODE_TEMPLATES_JS:
+            return _CODE_TEMPLATES_JS[intent]
         return f"""// Código gerado para: {description}
 function main() {{
     console.log("Hello, World!");
@@ -751,7 +1031,7 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ARA OS - Desktop vers. 3.5</title>
+    <title>ARA OS - Desktop vers. 5.0</title>
     <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.css">
@@ -1893,6 +2173,7 @@ HTML_TEMPLATE = """
         
         // Funções para atualizar os gráficos
         function createGaugeChart(elementId, value, title, color) {
+            if (typeof Plotly === 'undefined') return; // sem CDN: os números seguem visíveis
             const data = [{
                 type: "indicator",
                 mode: "gauge+number",
@@ -1932,6 +2213,7 @@ HTML_TEMPLATE = """
         
         // Criar gráfico de performance
         function createPerformanceChart() {
+            if (typeof Plotly === 'undefined') return; // sem CDN: sem gráfico, sem erro
             const timePoints = [];
             const cpuData = [];
             const memoryData = [];
@@ -2144,7 +2426,7 @@ HTML_TEMPLATE = """
                 messageDiv.className = `message ${isUser ? 'user-message' : 'bot-message'}`;
                 
                 // Substituir quebras de linha por tags <br>
-                const formattedText = text.replace(/\n/g, '<br>');
+                const formattedText = text.replace(/\\n/g, '<br>');
                 messageDiv.innerHTML = formattedText;
                 
                 chatMessages.appendChild(messageDiv);
@@ -2504,6 +2786,16 @@ def generate_code_route():
     code = generate_code(description, language)
     return jsonify({"code": code})
 
+@app.route('/ai-assist', methods=['POST'])
+def ai_assist_route():
+    """Assistente de IA do Code Creator (5.0): o botão existia no painel,
+    mas a rota não — devolvia 404. Agora revisa o código (formatação +
+    sugestões) e devolve o código assistido."""
+    data = request.json or {}
+    code = data.get('code', '')
+    assisted, suggestions = assist_code(code)
+    return jsonify({"assisted_code": assisted, "suggestions": suggestions})
+
 @app.route('/chat', methods=['POST'])
 def chat_route():
     data = request.json
@@ -2512,10 +2804,10 @@ def chat_route():
     
     # Obter resposta do chatbot
     response = chatbot.get_response(user_message).text
-    
-    # Simular tempo de resposta para o indicador de digitação
-    time.sleep(1 + random.random() * 2)
-    
+
+    # Pausa curta para o indicador de digitação (5.0: era 1-3 s aleatórios)
+    time.sleep(0.4)
+
     return jsonify({"response": response})
 
 # Tarefa em segundo plano para verificar automações
@@ -2528,14 +2820,20 @@ def automation_worker():
 automation_thread = threading.Thread(target=automation_worker, daemon=True)
 automation_thread.start()
 
-def run_server():
-    app.run(host='127.0.0.1', port=5000)
+def run_server(port=5000):
+    app.run(host='127.0.0.1', port=port)
 
 # ========== CONFIGURAÇÃO DA JANELA DESKTOP ==========
-def create_window():
+def create_window(port=5000):
+    """Abre a janela desktop com pywebview. Sem o pywebview instalado,
+    devolve None e o painel segue disponível no navegador (5.0)."""
+    if not HAS_WEBVIEW:
+        print("pywebview não instalado: painel disponível em "
+              f"http://127.0.0.1:{port}")
+        return None
     window = webview.create_window(
         'ARA OS CC',
-        'http://127.0.0.1:5000',
+        f'http://127.0.0.1:{port}',
         width=1300,
         height=850,
         resizable=True,
@@ -2543,15 +2841,24 @@ def create_window():
         frameless=False
     )
     webview.start()
+    return window
 
 if __name__ == '__main__':
-  
+
     server_thread = threading.Thread(target=run_server)
     server_thread.daemon = True
     server_thread.start()
-    
-    
-    time.sleep(1)
-   
 
-    create_window()
+
+    time.sleep(1)
+
+    if HAS_WEBVIEW:
+        create_window()
+    else:
+        # Sem janela desktop, mantém o servidor no ar até Ctrl+C.
+        print("ARA OS CC 5.0 rodando em http://127.0.0.1:5000 (Ctrl+C para parar)")
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            pass

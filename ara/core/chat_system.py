@@ -3,8 +3,8 @@ from pathlib import Path
 import tempfile
 from .executor import SafeExecutor
 
-from chatterbot import ChatBot
-from chatterbot.trainers import ChatterBotCorpusTrainer, ListTrainer
+# ChatterBot é opcional (5.0): importado só dentro de
+# _initialize_chatbot. Sem ele, o chat usa o FallbackChat local.
 
 class ARAChatSystem:
     def __init__(self, executor=None):
@@ -13,6 +13,17 @@ class ARAChatSystem:
         self._train_basic()
 
     def _initialize_chatbot(self):
+        try:
+            from chatterbot import ChatBot
+        except ImportError:
+            # Sem ChatterBot: assistente local, sem corpus nem banco.
+            try:
+                from .fallback_chat import FallbackChat
+            except ImportError:
+                from fallback_chat import FallbackChat
+            self._use_fallback = True
+            return FallbackChat()
+        self._use_fallback = False
         return ChatBot(
             'ARA_Assistant',
             storage_adapter='chatterbot.storage.SQLStorageAdapter',
@@ -35,9 +46,12 @@ class ARAChatSystem:
         )
 
     def _train_basic(self):
+        if getattr(self, '_use_fallback', False):
+            return
+        from chatterbot.trainers import ChatterBotCorpusTrainer, ListTrainer
         corpus_trainer = ChatterBotCorpusTrainer(self.chatbot)
         corpus_trainer.train('chatterbot.corpus.portuguese')
-        
+
         list_trainer = ListTrainer(self.chatbot)
         commands_training = [
             "Como está o sistema?",

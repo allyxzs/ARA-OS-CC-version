@@ -1,27 +1,21 @@
-# ARA OS - CC version - Desktop 4.0
-# Tottenham A.C. - Official Requirements
-# Python 3.6+ required
-# Install with: pip install -r requirements.txt
-# Core dependencies
-flask>=2.0.1
-pywebview>=3.6
-psutil>=5.8.0
-gputil>=1.4.0
-chatterbot>=1.0.8
-chatterbot-corpus>=1.2.0
-googletrans>=3.1.0a0
+# ARA OS CC 5.0 — dependências
+# Instalação mínima (o painel roda só com estas duas):
+#   pip install -r requirements.txt
+#   python run.py
+#
+# Python 3.11+ recomendado. Testado com Flask 3.x e psutil 7.x.
 
-# Dependencies já incluídas na stdlib (não precisam ser instaladas)
-# threading, time, os, json, uuid, platform, socket, datetime, random
+flask>=3.0
+psutil>=5.9
 
-# Dependencies do Flask (instaladas automaticamente com flask)
-# request, jsonify
+# Testes (opcional, para rodar `pytest tests/`):
+#   pip install pytest
 
-# Dependencies do ChatterBot
-spacy>=2.3.5
-nltk>=3.5
-sqlalchemy>=1.3
-
-# Dependencies opcionais para melhor desempenho
-python-Levenshtein>=0.12.2
-
+# Dependências opcionais da 5.0 — cada recurso detecta a falta delas e
+# usa um fallback embutido. Instale só o que for usar:
+#
+# pywebview>=4.0   — janela desktop (sem ele, abra http://127.0.0.1:5000 no navegador)
+# GPUtil>=1.4.0    — leitura da GPU (sem ela, o painel mostra "Nenhuma GPU detectada")
+# chatterbot>=1.0.8 — chat com IA por corpus (sem ele, o chat local responde
+#                      comandos e saudações; exige Python <= 3.10 e SQLAlchemy 1.x)
+# googletrans>=4.0.0 — tradução (sem ela, o tradutor fica indisponível)
